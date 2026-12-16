@@ -283,7 +283,7 @@ try {
         Stop-WithError 'у режимі без запитань (-Erase) вкажіть -DostupFile ФАЙЛ або -NoDostup. Нічого не змінено.'
     }
 
-    Write-Host 'Флешка «Пташник»: завантаження образу і запис на флешку'
+    Write-Host 'Флешка «Пташник»: завантаження образу і запис на флешку (версія програмки 16.12.2026-2)'
     Write-Host ''
 
     # ------------------------------------------------------------ лише перелік дисків
@@ -518,14 +518,14 @@ try {
 
     # ------------------------------------------------------------ 4б. запис на флешку
     # флешку могли вийняти або замінити, поки завантажувався образ, - звіряємо ще раз
-    $disk = Get-Disk -Number $Disk -ErrorAction SilentlyContinue
-    if (-not $disk -or $disk.BusType -ne 'USB' -or $disk.IsBoot -or $disk.IsSystem -or
-        ("$($disk.SerialNumber)".Trim() -ne $diskSerial) -or ([int64]$disk.Size -ne $diskSize)) {
+    $diskNow = Get-Disk -Number $Disk -ErrorAction SilentlyContinue
+    if (-not $diskNow -or $diskNow.BusType -ne 'USB' -or $diskNow.IsBoot -or $diskNow.IsSystem -or
+        ("$($diskNow.SerialNumber)".Trim() -ne $diskSerial) -or ([int64]$diskNow.Size -ne $diskSize)) {
         Stop-WithError "диск $Disk змінився, поки готувався образ (флешку вийняли або замінили). Нічого не змінено; запустіть ще раз."
     }
 
     Say 'Стираю таблицю розділів флешки...'
-    if ($disk.PartitionStyle -ne 'RAW') {
+    if ($diskNow.PartitionStyle -ne 'RAW') {
         Clear-Disk -Number $Disk -RemoveData -RemoveOEM -Confirm:$false
     }
     Start-Sleep -Seconds 2
