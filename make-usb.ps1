@@ -14,12 +14,18 @@
 
 Сам образ секретів не містить. Рядок Dostup (у ньому код вашої фірми) потрапляє лише на флешку.
 
+Папка «усе в одному» (для запису флешок на інших комп'ютерах):
+  покладіть в одну папку make-usb.ps1, make-usb.cmd і файл dostup.txt із рядком Dostup.
+  Тоді рядок Dostup не питається, образ завантажується в цю ж папку, а запуск - один рядок:
+      C:\Proga\make-usb.cmd
+  Якщо в папці вже лежать образ і ptashnyk.json, інтернет не потрібен.
+
 Параметри (усі необов'язкові):
   -List               лише показати диски USB і вийти
   -DownloadOnly       лише завантажити й перевірити образ
   -Disk НОМЕР         номер диска-флешки (не питати)
   -Serial НОМЕР       серійний номер флешки: писати лише якщо він збігається
-  -Erase              не питати слово ERASE (лише разом із -Disk; потрібен ще -DostupFile або -NoDostup)
+  -Erase              не питати слово ERASE (лише разом із -Disk; потрібен ще -DostupFile, -NoDostup або dostup.txt поруч)
   -DostupFile ШЛЯХ    файл із рядком підключення Dostup (не питати)
   -NoDostup           записати флешку без Dostup (не питати)
   -AllowBigDisk       дозволити диск USB, більший за 256 ГБ (типово такі диски не чіпаємо - це не флешки)
@@ -97,6 +103,12 @@ function Get-FullPath([string]$Path) {
 function Get-FreeBytes([string]$Path) {
     $root = [IO.Path]::GetPathRoot($Path)
     try { return (New-Object IO.DriveInfo($root)).AvailableFreeSpace } catch { return 0 }
+}
+
+function Test-IsoPresent([string]$Dir, [string]$Name, [int64]$Length) {
+    if (-not $Dir) { return $false }
+    $file = Join-Path $Dir $Name
+    return ((Test-Path -LiteralPath $file) -and ((Get-Item -LiteralPath $file).Length -eq $Length))
 }
 
 # ---------------------------------------------------------------- Dostup
@@ -277,13 +289,26 @@ try {
         if ($PSBoundParameters.ContainsKey($name)) { $PSBoundParameters[$name] = (Get-Variable -Name $name -ValueOnly) }
     }
 
+    # Папка «усе в одному»: якщо поруч із програмкою лежить dostup.txt (або ptashnyk.json),
+    # рядок Dostup береться з dostup.txt, а образ тримається в цій самій папці.
+    $kitDir = "$PSScriptRoot"
+    $kitDostup = ''
+    $kitManifest = ''
+    if ($kitDir) { $kitDostup = Join-Path $kitDir 'dostup.txt'; $kitManifest = Join-Path $kitDir 'ptashnyk.json' }
+    $kitMode = [bool]($kitDir -and ((Test-Path -LiteralPath $kitDostup) -or (Test-Path -LiteralPath $kitManifest)))
+    $dostupFromKit = $false
+    if ($kitMode -and -not $DostupFile -and -not $NoDostup -and (Test-Path -LiteralPath $kitDostup)) {
+        $DostupFile = $kitDostup
+        $dostupFromKit = $true
+    }
+
     if ($Erase -and $Disk -lt 0) { Stop-WithError '-Erase працює лише разом із -Disk НОМЕР. Нічого не змінено.' }
     if ($DostupFile -and $NoDostup) { Stop-WithError 'вкажіть щось одне: -DostupFile або -NoDostup. Нічого не змінено.' }
     if ($Erase -and -not $OutImage -and -not $DostupFile -and -not $NoDostup) {
         Stop-WithError 'у режимі без запитань (-Erase) вкажіть -DostupFile ФАЙЛ або -NoDostup. Нічого не змінено.'
     }
 
-    Write-Host 'Флешка «Пташник»: завантаження образу і запис на флешку (версія програмки 16.12.2026-2)'
+    Write-Host 'Флешка «Пташник»: завантаження образу і запис на флешку (версія програмки 16.12.2026-3)'
     Write-Host ''
 
     # ------------------------------------------------------------ лише перелік дисків
@@ -322,6 +347,7 @@ try {
         if (Test-Path -LiteralPath $log) { $result = (Get-Content -LiteralPath $log -Encoding UTF8 | Select-Object -Last 1) }
         Write-Host ''
         if ($result -eq 'RESULT=OK') {
+            Get-Content -LiteralPath $log -Encoding UTF8 | Where-Object { $_ -match '^(ОБРАНО|SHA256|Dostup)' } | ForEach-Object { Write-Host "  $_" }
             Write-Host 'Готово: флешку записано й перевірено. Її можна виймати.' -ForegroundColor Green
             Remove-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue
             exit 0
@@ -343,7 +369,13 @@ try {
     }
     else {
         try { $manifestText = (Invoke-WebRequest -Uri "$baseUrl/ptashnyk.json" -UseBasicParsing).Content }
-        catch { Stop-WithError "не вдалося завантажити опис образу з $baseUrl ($($_.Exception.Message)). Перевірте інтернет." }
+        catch {
+            if ($kitMode -and (Test-Path -LiteralPath $kitManifest)) {
+                Say 'GitHub недоступний (немає інтернету?) - беру опис образу з папки програмки.'
+                $manifestText = [IO.File]::ReadAllText($kitManifest)
+            }
+            else { Stop-WithError "не вдалося завантажити опис образу з $baseUrl ($($_.Exception.Message)). Перевірте інтернет." }
+        }
         if ($manifestText -is [byte[]]) { $manifestText = [Text.Encoding]::UTF8.GetString($manifestText) }
     }
     try { $manifest = "$manifestText" | ConvertFrom-Json } catch { Stop-WithError 'файл опису образу (ptashnyk.json) пошкоджений.' }
@@ -370,7 +402,8 @@ try {
         $settings = Get-DostupSettings
         if ($settings) {
             $slot = New-SlotBytes $manifest $settings
-            Say "Dostup:  рядок прийнято ($($settings.About))"
+            if ($dostupFromKit) { Say "Dostup:  рядок узято з файла dostup.txt поруч із програмкою ($($settings.About))" }
+            else { Say "Dostup:  рядок прийнято ($($settings.About))" }
         }
         else { Say 'Dostup:  без Dostup - комп''ютери не підключатимуться до кабінету самі' }
     }
@@ -388,6 +421,7 @@ try {
             Say 'Диски USB цього комп''ютера:'
             Show-UsbDisks $usb
             if ($Disk -ge 0) { break }
+            if ($usb.Count -eq 1) { $Disk = [int]$usb[0].Number; Say 'Флешка одна - номер диска не питаю.'; break }
             $answer = "$(Read-Host 'Номер диска-флешки, яку треба СТЕРТИ і записати (Enter - оновити список)')".Trim()
             if ($answer -eq '') { continue }
             if ($answer -notmatch '^\d+$') { Say 'Введіть номер диска зі списку.'; continue }
@@ -421,6 +455,11 @@ try {
     else {
         $need = $imgLen + 200MB
         if ($OutImage) { $need += $imgLen }
+        if (-not $WorkDir -and $kitMode) {
+            # образ лежить (або ляже) поруч із програмкою, якщо він там уже є або там досить місця
+            if ((Test-IsoPresent $kitDir $isoName $imgLen) -or ((Get-FreeBytes $kitDir) -ge ($need + 3GB))) { $WorkDir = $kitDir }
+            else { Say 'У папці програмки замало місця для образу - образ буде на диску, де місця найбільше.' }
+        }
         if (-not $WorkDir) {
             $WorkDir = Join-Path $env:USERPROFILE 'Downloads\ptashnyk-usb'
             # якщо на диску з папкою «Завантаження» після образу лишилося б менше 3 ГБ - беремо диск, де місця найбільше
@@ -430,7 +469,7 @@ try {
                 if ($best -and $best.AvailableFreeSpace -ge $need) { $WorkDir = Join-Path $best.RootDirectory.FullName 'ptashnyk-usb' }
             }
         }
-        if ((Get-FreeBytes $WorkDir) -lt $need) {
+        if (-not (Test-IsoPresent $WorkDir $isoName $imgLen) -and (Get-FreeBytes $WorkDir) -lt $need) {
             Stop-WithError "для образу потрібно $([math]::Round($need / 1GB, 1)) ГБ вільного місця. Звільніть місце або вкажіть іншу папку параметром -WorkDir. Нічого не змінено."
         }
         New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
